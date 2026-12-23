@@ -70,6 +70,7 @@ jobs:
           uv run --locked --no-dev cvesource-pipeline update --out feed --site-url "$SITE/" \
             --state-url "$SITE/api/v1/state.json.gz" $COLD_START
       - name: Build the site
+        timeout-minutes: 5 # a download can hang, and the next update waits for this one
         working-directory: web
         env:
           SITE_URL: ${{ steps.pages.outputs.origin }}
