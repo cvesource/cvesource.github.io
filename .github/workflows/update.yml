@@ -43,6 +43,7 @@ jobs:
       pages: read
     outputs:
       site: ${{ steps.pages.outputs.base_url }}
+      as_of: ${{ steps.feed.outputs.as_of }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -58,6 +59,7 @@ jobs:
         with:
           node-version: 24
       - name: Read the sources and write the API
+        id: feed
         env:
           GITHUB_TOKEN: ${{ github.token }}
           NVD_API_KEY: ${{ secrets.NVD_API_KEY }}
@@ -69,6 +71,7 @@ jobs:
           # shellcheck disable=SC2086
           uv run --locked --no-dev cvesource-pipeline update --out feed --site-url "$SITE/" \
             --state-url "$SITE/api/v1/state.json.gz" $COLD_START
+          echo "as_of=$(jq -r .generated_at feed/api/v1/meta.json)" >> "$GITHUB_OUTPUT"
       - name: Build the site
         timeout-minutes: 5 # a download can hang, and the next update waits for this one
         working-directory: web
@@ -99,6 +102,32 @@ jobs:
     steps:
       - id: deployment
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+
+  # The API compares the new feed with every subscription and sends the messages. If this fails,
+  # nothing is lost: they go out after the next update.
+  notify:
+    needs: [build, deploy]
+    if: vars.API_URL != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions: {}
+    steps:
+      - name: Ask the API to send what is new
+        env:
+          API_URL: ${{ vars.API_URL }}
+          AS_OF: ${{ needs.build.outputs.as_of }}
+        run: |
+          for _ in {1..12}; do
+            if answer=$(curl -fsS --max-time 75 -X POST "$API_URL/v1/alerts/deliver"); then
+              echo "$answer"
+              state=$(jq -r .state <<<"$answer")
+              [ "$state" != off ] || exit 0
+              # An older as_of: the API does not see the new feed yet.
+              if [[ "$state" = sent || "$state" = "nothing new" ]] && [[ ! "$(jq -r .as_of <<<"$answer")" < "$AS_OF" ]]; then exit 0; fi
+            fi
+            sleep 20
+          done
+          exit 1
 
   watchdog:
     needs: [build, deploy]
