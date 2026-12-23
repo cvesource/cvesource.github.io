@@ -1,7 +1,7 @@
 name: Update feed
 
-# Every 10 minutes, off the top of the hour (GitHub delays scheduled runs most at :00).
-# GitHub may still start a run late or skip it under load; the site shows how old the data is.
+# Started every 10 minutes by clock.yml. The schedule here is the backup: GitHub may start its runs
+# late or skip them under load. The site shows how old the data is.
 # If a run fails, the published site stays as it was.
 #
 # The first run is started by hand with cold_start checked. The scheduled ones refuse to start from

@@ -1,0 +1,46 @@
+name: Clock
+
+# Starts an update every 10 minutes. GitHub's own schedule is late or skips runs under load, so it
+# is only the backup here.
+#
+# The job waits in the environment "next-update", whose protection rule is a wait timer of 9
+# minutes. Nothing runs meanwhile. Then it starts the next turn of this clock, and an update.
+#
+# One clock at a time: a second one stays pending and is dropped when the first starts its next turn.
+# If the chain is ever cut, the schedule below starts it again.
+on:
+  schedule:
+    - cron: "37 * * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: clock
+  cancel-in-progress: false
+
+jobs:
+  next:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: next-update
+    permissions:
+      actions: write
+    steps:
+      - name: Start the next turn and an update
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          start() {
+            for _ in 1 2 3 4 5; do
+              gh workflow run "$1" --ref main && return
+              sleep 10
+            done
+            return 1
+          }
+          failed=0
+          start clock.yml || failed=1
+          start update.yml || failed=1
+          exit "$failed"

@@ -1,7 +1,7 @@
 name: Keep the schedule alive
 
 # GitHub disables scheduled workflows in public repos after 60 days without repository activity.
-# Re-enabling the update workflow through the API once a month resets that, without dummy commits.
+# Re-enabling them through the API once a month resets that, without dummy commits.
 on:
   schedule:
     - cron: "17 4 1 * *"
@@ -17,7 +17,9 @@ jobs:
     steps:
       # The REST endpoint, not `gh workflow enable`: the latter only accepts workflows that are
       # already disabled, and this must also succeed (and refresh) while the schedule is active.
-      - name: Re-enable the update workflow
+      - name: Re-enable the clock and the update workflow
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh api --method PUT "repos/${GITHUB_REPOSITORY}/actions/workflows/update.yml/enable"
+        run: |
+          gh api --method PUT "repos/${GITHUB_REPOSITORY}/actions/workflows/clock.yml/enable"
+          gh api --method PUT "repos/${GITHUB_REPOSITORY}/actions/workflows/update.yml/enable"
