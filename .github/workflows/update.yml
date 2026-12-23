@@ -1,0 +1,122 @@
+name: Update feed
+
+# Every 10 minutes, off the top of the hour (GitHub delays scheduled runs most at :00).
+# GitHub may still start a run late or skip it under load; the site shows how old the data is.
+# If a run fails, the published site stays as it was.
+#
+# The first run is started by hand with cold_start checked. The scheduled ones refuse to start from
+# nothing: a site that is having problems would look the same, and its history would be lost.
+#
+# The code is in a private repository, read with a key that can only read that one. This repository
+# is public because GitHub gives Pages and unlimited runs only to public ones. What a run prints is
+# public too: nothing here may print code or secrets.
+#
+# Settings (Settings > Secrets and variables > Actions):
+#   variable CODE_REPO     owner/name of the private repository
+#   secret   CODE_KEY      private half of its read-only deploy key
+#   variable API_URL       address of the hosted API, without a final slash
+#   secret   NVD_API_KEY   optional: higher rate limit at NVD
+on:
+  schedule:
+    - cron: "3-59/10 * * * *"
+  workflow_dispatch:
+    inputs:
+      cold_start:
+        description: "First run, or rebuild CVE.org data from the release snapshot"
+        type: boolean
+        default: false
+
+permissions: {}
+
+# One update at a time; a run that is still going is never cancelled by the next one.
+concurrency:
+  group: update-feed
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      pages: read
+    outputs:
+      site: ${{ steps.pages.outputs.base_url }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ vars.CODE_REPO }}
+          ssh-key: ${{ secrets.CODE_KEY }}
+          persist-credentials: false
+      - id: pages
+        uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: false # the cache of a public repository can be read from outside
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - name: Read the sources and write the API
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          NVD_API_KEY: ${{ secrets.NVD_API_KEY }}
+          CVESOURCE_CONTACT: ${{ github.server_url }}/${{ github.repository }}
+          SITE: ${{ steps.pages.outputs.base_url }}
+          COLD_START: ${{ inputs.cold_start && '--cold-start' || '' }}
+        # COLD_START is unquoted on purpose: empty means no argument.
+        run: |
+          # shellcheck disable=SC2086
+          uv run --locked --no-dev cvesource-pipeline update --out feed --site-url "$SITE/" \
+            --state-url "$SITE/api/v1/state.json.gz" $COLD_START
+      - name: Build the site
+        working-directory: web
+        env:
+          SITE_URL: ${{ steps.pages.outputs.origin }}
+          BASE_PATH: ${{ steps.pages.outputs.base_path }}
+          PUBLIC_API_URL: ${{ vars.API_URL }}
+          PUBLIC_CONTACT_URL: ${{ github.server_url }}/${{ github.repository }}/issues
+        run: |
+          npm ci --omit=dev --ignore-scripts --no-audit --no-fund
+          npm run build
+          mv ../feed/api ../feed/feeds dist/
+      - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+        with:
+          path: web/dist
+          include-hidden-files: true # .well-known
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+
+  watchdog:
+    needs: [build, deploy]
+    if: ${{ !cancelled() && needs.build.outputs.site }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ vars.CODE_REPO }}
+          ssh-key: ${{ secrets.CODE_KEY }}
+          persist-credentials: false
+          sparse-checkout: tools
+      - name: Open or close outage issues
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          SITE: ${{ needs.build.outputs.site }}
+        run: python3 tools/watchdog.py "$SITE"
