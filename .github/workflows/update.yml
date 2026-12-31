@@ -16,6 +16,7 @@ name: Update feed
 #   secret   CODE_KEY      private half of its read-only deploy key
 #   variable API_URL       address of the hosted API, without a final slash
 #   secret   NVD_API_KEY   optional: higher rate limit at NVD
+#   variable GOOGLE_VERIFICATION   optional: the code of Google Search Console, which is public
 on:
   schedule:
     - cron: "3-59/10 * * * *"
@@ -44,6 +45,7 @@ jobs:
     outputs:
       site: ${{ steps.pages.outputs.base_url }}
       as_of: ${{ steps.feed.outputs.as_of }}
+      changed: ${{ steps.changed.outputs.body }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -80,10 +82,23 @@ jobs:
           BASE_PATH: ${{ steps.pages.outputs.base_path }}
           PUBLIC_API_URL: ${{ vars.API_URL }}
           PUBLIC_CONTACT_URL: ${{ github.server_url }}/${{ github.repository }}/issues
+          PUBLIC_GOOGLE_VERIFICATION: ${{ vars.GOOGLE_VERIFICATION }}
         run: |
           npm ci --omit=dev --ignore-scripts --no-audit --no-fund
+          # Where notifications can go today, so that the pages promise nothing else. Without an
+          # answer they name the ones that always work.
+          PUBLIC_CHANNELS=$(curl -fsS --max-time 20 "$PUBLIC_API_URL/v1/alerts" | jq -r '.channels | join(",")' || true)
+          export PUBLIC_CHANNELS
           npm run build
           mv ../feed/api ../feed/feeds dist/
+      - name: List the pages that changed
+        id: changed
+        working-directory: web
+        env:
+          SITE: ${{ steps.pages.outputs.base_url }}
+        run: |
+          since=$(curl -fsS --max-time 20 "$SITE/api/v1/meta.json" | jq -r .generated_at || true)
+          if [ -n "$since" ]; then echo "body=$(node scripts/changed-pages.mjs dist "$since")" >> "$GITHUB_OUTPUT"; fi
       - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
         with:
           path: web/dist
@@ -128,6 +143,23 @@ jobs:
             sleep 20
           done
           exit 1
+
+  # Tells the search engines that take part in IndexNow. If it fails they find out later, from the
+  # sitemap: it is not worth a failed run.
+  search:
+    needs: [build, deploy]
+    if: needs.build.outputs.changed != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Tell search engines what changed
+        env:
+          BODY: ${{ needs.build.outputs.changed }}
+        run: |
+          echo "$(jq '.urlList | length' <<<"$BODY") pages"
+          curl -sS --max-time 60 -o /dev/null -w 'answer: %{http_code}\n' -H 'Content-Type: application/json' -d @- \
+            https://api.indexnow.org/indexnow <<<"$BODY" || true
 
   watchdog:
     needs: [build, deploy]
