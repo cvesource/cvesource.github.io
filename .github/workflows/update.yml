@@ -18,6 +18,8 @@ name: Update feed
 #   secret   NVD_API_KEY   optional: higher rate limit at NVD
 #   variable GOOGLE_VERIFICATION   optional: the code of Google Search Console, which is public
 #   variable TELL          optional: the GitHub account to name in the issues, so that it gets an email
+#   variables BLUESKY_HANDLE, MASTODON_URL, TELEGRAM_CHANNEL and secrets BLUESKY_APP_PASSWORD,
+#     MASTODON_TOKEN, TELEGRAM_BOT_TOKEN   optional: accounts that post the most serious CVEs
 #   secret   HEARTBEAT_URL optional: address to call after each update. An outside service expects the
 #                          call and tells the owner when it stops coming, which nothing here could do
 on:
@@ -161,6 +163,33 @@ jobs:
           echo "$(jq '.urlList | length' <<<"$BODY") pages"
           curl -sS --max-time 60 -o /dev/null -w 'answer: %{http_code}\n' -H 'Content-Type: application/json' -d @- \
             https://api.indexnow.org/indexnow <<<"$BODY" || true
+
+  # Posts the most serious CVE to our accounts, one an hour at most. If it fails, the next update
+  # tries again.
+  announce:
+    needs: [build, deploy]
+    if: vars.BLUESKY_HANDLE != '' || vars.MASTODON_URL != '' || vars.TELEGRAM_CHANNEL != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    continue-on-error: true
+    permissions: {}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ vars.CODE_REPO }}
+          ssh-key: ${{ secrets.CODE_KEY }}
+          persist-credentials: false
+          sparse-checkout: tools
+      - name: Post the most serious CVE
+        env:
+          SITE: ${{ needs.build.outputs.site }}
+          BLUESKY_HANDLE: ${{ vars.BLUESKY_HANDLE }}
+          BLUESKY_APP_PASSWORD: ${{ secrets.BLUESKY_APP_PASSWORD }}
+          MASTODON_URL: ${{ vars.MASTODON_URL }}
+          MASTODON_TOKEN: ${{ secrets.MASTODON_TOKEN }}
+          TELEGRAM_CHANNEL: ${{ vars.TELEGRAM_CHANNEL }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+        run: python3 tools/announce.py "$SITE"
 
   watchdog:
     needs: [build, deploy]
