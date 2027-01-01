@@ -6,6 +6,11 @@ on:
   schedule:
     - cron: "17 4 1 * *"
   workflow_dispatch:
+    inputs:
+      test_alert:
+        description: "Open and close an issue, to see that the email arrives"
+        type: boolean
+        default: false
 
 permissions: {}
 
@@ -48,3 +53,22 @@ jobs:
           if (( days < 60 && open == 0 )); then
             gh issue create --title "$title" --body "It ends on ${ends%T*}, in $days days.${TELL:+ @$TELL}"
           fi
+
+  # Opened by the workflow and not by a person: GitHub sends nobody an email about what they did.
+  test:
+    if: inputs.test_alert
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - name: Open an issue like those of an outage, and close it
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TELL: ${{ vars.TELL }}
+        run: |
+          url=$(gh issue create --title "Test: this is how an outage is announced" \
+            --body "Nothing is down. If this reached your email, the alerts work.${TELL:+ @$TELL}")
+          echo "$url"
+          gh issue close "$url" --comment "End of the test."
