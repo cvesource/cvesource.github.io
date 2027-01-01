@@ -17,6 +17,9 @@ name: Update feed
 #   variable API_URL       address of the hosted API, without a final slash
 #   secret   NVD_API_KEY   optional: higher rate limit at NVD
 #   variable GOOGLE_VERIFICATION   optional: the code of Google Search Console, which is public
+#   variable TELL          optional: the GitHub account to name in the issues, so that it gets an email
+#   secret   HEARTBEAT_URL optional: address to call after each update. An outside service expects the
+#                          call and tells the owner when it stops coming, which nothing here could do
 on:
   schedule:
     - cron: "3-59/10 * * * *"
@@ -54,9 +57,6 @@ jobs:
           persist-credentials: false
       - id: pages
         uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
-      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-        with:
-          enable-cache: false # the cache of a public repository can be read from outside
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
@@ -68,10 +68,11 @@ jobs:
           CVESOURCE_CONTACT: ${{ github.server_url }}/${{ github.repository }}
           SITE: ${{ steps.pages.outputs.base_url }}
           COLD_START: ${{ inputs.cold_start && '--cold-start' || '' }}
-        # COLD_START is unquoted on purpose: empty means no argument.
+        # COLD_START is unquoted on purpose: empty means no argument. The pipeline uses only what comes
+        # with Python, so nothing is installed next to the key of the code.
         run: |
           # shellcheck disable=SC2086
-          uv run --locked --no-dev cvesource-pipeline update --out feed --site-url "$SITE/" \
+          PYTHONPATH=src python3 -m cvesource.cli update --out feed --site-url "$SITE/" \
             --state-url "$SITE/api/v1/state.json.gz" $COLD_START
           echo "as_of=$(jq -r .generated_at feed/api/v1/meta.json)" >> "$GITHUB_OUTPUT"
       - name: Build the site
@@ -181,4 +182,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           SITE: ${{ needs.build.outputs.site }}
-        run: python3 tools/watchdog.py "$SITE"
+          API_URL: ${{ vars.API_URL }}
+          TELL: ${{ vars.TELL }}
+        run: python3 tools/watchdog.py "$SITE" --api "$API_URL" --tell "$TELL"
+      - name: Tell the outside monitor that the update went well
+        if: ${{ !cancelled() && needs.deploy.result == 'success' }}
+        env:
+          HEARTBEAT_URL: ${{ secrets.HEARTBEAT_URL }}
+        run: |
+          [ -z "$HEARTBEAT_URL" ] || curl -fsS -m 10 --retry 3 -o /dev/null "$HEARTBEAT_URL" || echo "the monitor did not answer"
