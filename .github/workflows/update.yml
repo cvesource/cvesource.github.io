@@ -65,7 +65,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
           NVD_API_KEY: ${{ secrets.NVD_API_KEY }}
-          CVESOURCE_CONTACT: ${{ github.server_url }}/${{ github.repository }}
+          CVESOURCE_CONTACT: ${{ steps.pages.outputs.base_url }}/about/ # the SEC refuses addresses of GitHub
           SITE: ${{ steps.pages.outputs.base_url }}
           COLD_START: ${{ inputs.cold_start && '--cold-start' || '' }}
         # COLD_START is unquoted on purpose: empty means no argument. The pipeline uses only what comes
