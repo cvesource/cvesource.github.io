@@ -77,8 +77,28 @@ jobs:
           PYTHONPATH=src python3 -m cvesource.cli update --out feed --site-url "$SITE/" \
             --state-url "$SITE/api/v1/state.json.gz" $COLD_START
           echo "as_of=$(jq -r .generated_at feed/api/v1/meta.json)" >> "$GITHUB_OUTPUT"
+      - name: Install what builds the site
+        timeout-minutes: 4 # a download can hang, and the next update waits for this one
+        working-directory: web
+        run: npm ci --omit=dev --ignore-scripts --no-audit --no-fund
+      # The small pictures of News and Breaches, kept from one run to the next. Without them the site
+      # shows the logo of each source: nothing of this may stop an update.
+      - id: pictures
+        continue-on-error: true
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: feed/pictures
+          key: pictures-${{ github.run_id }}
+          restore-keys: pictures-
+      - name: Bring the new pictures
+        continue-on-error: true
+        timeout-minutes: 2
+        working-directory: web
+        env:
+          SITE_URL: ${{ steps.pages.outputs.origin }}
+        run: node scripts/pictures.mjs ../feed
       - name: Build the site
-        timeout-minutes: 5 # a download can hang, and the next update waits for this one
+        timeout-minutes: 5
         working-directory: web
         env:
           SITE_URL: ${{ steps.pages.outputs.origin }}
@@ -87,13 +107,22 @@ jobs:
           PUBLIC_CONTACT_URL: ${{ github.server_url }}/${{ github.repository }}/issues
           PUBLIC_GOOGLE_VERIFICATION: ${{ vars.GOOGLE_VERIFICATION }}
         run: |
-          npm ci --omit=dev --ignore-scripts --no-audit --no-fund
           # Where notifications can go today, so that the pages promise nothing else. Without an
           # answer they name the ones that always work.
           PUBLIC_CHANNELS=$(curl -fsS --max-time 20 "$PUBLIC_API_URL/v1/alerts" | jq -r '.channels | join(",")' || true)
           export PUBLIC_CHANNELS
           npm run build
           mv ../feed/api ../feed/feeds dist/
+          mkdir -p ../feed/pictures
+          cp -r ../feed/pictures dist/
+          rm -f dist/pictures/index.json # only to build
+      - name: Keep the pictures for the next run
+        if: format('pictures-{0}', hashFiles('feed/pictures/index.json')) != steps.pictures.outputs.cache-matched-key
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: feed/pictures
+          key: pictures-${{ hashFiles('feed/pictures/index.json') }}
       - name: List the pages that changed
         id: changed
         working-directory: web
